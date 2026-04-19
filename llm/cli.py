@@ -284,6 +284,81 @@ def attachment_types_callback(ctx, param, values) -> List[Attachment]:
     return collected
 
 
+def _get_attachment_identifier(attachment: Attachment) -> str:
+    """Get a unique identifier for an attachment based on its source."""
+    if attachment.path:
+        return f"path:{attachment.path}"
+    elif attachment.url:
+        return f"url:{attachment.url}"
+    elif attachment.content:
+        return f"content:{attachment.id()}"
+    return attachment.id()
+
+
+def _format_attachment_source(attachment: Attachment) -> str:
+    """Format the attachment source for display."""
+    if attachment.path:
+        return attachment.path
+    elif attachment.url:
+        return attachment.url
+    elif attachment.content:
+        return f"<stdin content ({len(attachment.content)} bytes)>"
+    return "<unknown>"
+
+
+def process_attachments(attachments: List[Attachment], verbose: bool = True) -> List[Attachment]:
+    """
+    Process a list of attachments, removing duplicates and providing user feedback.
+    
+    Args:
+        attachments: List of Attachment objects to process
+        verbose: If True, print feedback to stderr. If False, only deduplicate.
+    
+    Returns the deduplicated list of attachments.
+    """
+    if not attachments:
+        return []
+    
+    seen_identifiers = set()
+    unique_attachments = []
+    duplicates = []
+    
+    for attachment in attachments:
+        identifier = _get_attachment_identifier(attachment)
+        if identifier in seen_identifiers:
+            duplicates.append(attachment)
+        else:
+            seen_identifiers.add(identifier)
+            unique_attachments.append(attachment)
+    
+    if verbose:
+        if duplicates:
+            duplicate_sources = [_format_attachment_source(a) for a in duplicates]
+            click.echo(
+                click.style(
+                    f"Warning: {len(duplicates)} duplicate attachment(s) will be skipped:",
+                    fg="yellow",
+                ),
+                err=True,
+            )
+            for source in duplicate_sources:
+                click.echo(click.style(f"  - {source}", fg="yellow"), err=True)
+        
+        if unique_attachments:
+            click.echo(
+                click.style(
+                    f"Using {len(unique_attachments)} attachment(s):",
+                    fg="green",
+                ),
+                err=True,
+            )
+            for attachment in unique_attachments:
+                source = _format_attachment_source(attachment)
+                click.echo(click.style(f"  - {source}", fg="green"), err=True)
+    
+    return unique_attachments
+
+
 def json_validator(object_name):
     def validator(ctx, param, value):
         if value is None:
@@ -815,6 +890,9 @@ def prompt(
         resolved_system_fragments = resolve_fragments(db, system_fragments)
     except FragmentNotFound as ex:
         raise click.ClickException(str(ex))
+    
+    # Deduplicate attachments and provide user feedback
+    resolved_attachments = process_attachments(resolved_attachments)
 
     prompt_method = model.prompt
     if conversation:
@@ -1146,6 +1224,8 @@ def chat(
             for attachment in fragments_and_attachments
             if isinstance(attachment, Attachment)
         ]
+        # Deduplicate attachments from --fragment option
+        argument_attachments = process_attachments(argument_attachments, verbose=True)
         argument_system_fragments = resolve_fragments(db, system_fragments)
     except FragmentNotFound as ex:
         raise click.ClickException(str(ex))
@@ -1188,12 +1268,16 @@ def chat(
             prompt = edited_prompt.strip()
         if prompt.strip().startswith("!fragment "):
             prompt, fragments, attachments = process_fragments_in_chat(db, prompt)
+            # Deduplicate attachments from !fragment command
+            attachments = process_attachments(attachments, verbose=True)
 
         if in_multi:
             if prompt.strip() == end_token:
                 prompt = "\n".join(accumulated)
                 fragments = accumulated_fragments
                 attachments = accumulated_attachments
+                # Deduplicate accumulated attachments
+                attachments = process_attachments(attachments, verbose=True)
                 in_multi = False
                 accumulated = []
                 accumulated_fragments = []
@@ -1202,7 +1286,10 @@ def chat(
                 if prompt:
                     accumulated.append(prompt)
                 accumulated_fragments += fragments
-                accumulated_attachments += attachments
+                # Deduplicate while accumulating
+                accumulated_attachments = process_attachments(
+                    accumulated_attachments + attachments, verbose=False
+                )
                 continue
         if template_obj:
             try:
